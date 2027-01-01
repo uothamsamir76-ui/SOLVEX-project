@@ -1,0 +1,409 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — SOLVEX Competitive Programming Platform
+// ===============================================================
+//
+// Collection: users
+// Document ID: {userId} (must match Firebase Auth UID)
+// Access: Strictly owner-only read/write (contains private PII such as email)
+// Fields:
+//   - uid: string (optional, <= 128 chars, must equal userId, immutable)
+//   - displayName: string (required, 1..80 chars)
+//   - username: string (required, 1..30 chars)
+//   - email: string (optional, <= 120 chars, empty or valid email format)
+//   - bio: string (optional, <= 500 chars)
+//   - country: string (optional, <= 10 chars)
+//   - preferredLanguage: string (optional, in ['javascript', 'python', 'cpp'])
+//   - avatarUrl: string (optional, <= 500 chars, empty or http(s) URL)
+//   - joinedAt: string (<= 64 chars) | timestamp (optional, immutable once set)
+//   - updatedAt: string (<= 64 chars) | timestamp (optional)
+//   - role: string (optional, must be 'learner' on create; immutable once set)
+//   - emailVerified: bool (optional)
+//
+// Subcollection: users/{userId}/app
+// Document IDs: 'progress' | 'settings' | 'snippets' (all other docIds denied)
+// Access: Strictly owner-only read/write
+//
+//   Document: users/{userId}/app/progress
+//   Fields:
+//     - solvedProblemSlugs: list (required, <= 2000 items)
+//     - attemptedProblemSlugs: list (required, <= 5000 items)
+//     - bookmarkedProblemSlugs: list (required, <= 1000 items)
+//     - completedConceptIds: list (required, <= 500 items)
+//     - enrolledPathIds: list (required, <= 200 items)
+//     - completedModuleIds: list (required, <= 1000 items)
+//     - unlockedAchievementIds: list (required, <= 500 items)
+//     - submissions: list (required, <= 500 items)
+//     - savedCodeByProblem: map (required, <= 500 entries)
+//     - activityLog: list (required, <= 1000 items)
+//     - xp: int (required, 0..10000000)
+//     - streak: int (required, 0..100000)
+//     - maxStreak: int (required, 0..100000)
+//     - lastActiveDate: string (required, <= 64 chars)
+//     - updatedAt: string (<= 64 chars) | timestamp (optional)
+//
+//   Document: users/{userId}/app/settings
+//   Fields:
+//     - theme: string (required, in ['dark', 'light'])
+//     - editorFontSize: int (required, 10..28)
+//     - editorTabSize: int (required, in [2, 4])
+//     - wordWrap: bool (required)
+//     - defaultLanguage: string (required, in ['javascript', 'python', 'cpp'])
+//     - showHintsByDefault: bool (required)
+//     - emailNotifications: bool (required)
+//     - dailyGoalProblems: int (required, 1..50)
+//     - soundEffects: bool (required)
+//     - updatedAt: string (<= 64 chars) | timestamp (optional)
+//
+//   Document: users/{userId}/app/snippets
+//   Fields:
+//     - items: list (required, <= 100 items)
+//     - updatedAt: string (<= 64 chars) | timestamp (optional)
+//
+// Collection: leaderboard
+// Document ID: {userId} (must match Firebase Auth UID)
+// Access: Read by authenticated users only; create/update/delete strictly owner-only
+// Strict public non-PII allowlist (no email, submissions, or code allowed)
+// Fields:
+//   - uid: string (required, must equal userId, immutable)
+//   - displayName: string (required, 1..80 chars)
+//   - username: string (required, 1..30 chars)
+//   - avatarUrl: string (optional, <= 500 chars, empty or http(s) URL)
+//   - country: string (optional, <= 10 chars)
+//   - rating: int (required, 0..10000)
+//   - xp: int (required, 0..10000000)
+//   - solvedCount: int (required, 0..10000)
+//   - streak: int (required, 0..100000)
+//   - badge: string (optional, <= 40 chars)
+//   - updatedAt: string (<= 64 chars) | timestamp (optional)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) || isValidString(data[field], minLen, maxLen);
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+             (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidOptionalUrl(data, field, maxLen) {
+      return !(field in data) ||
+             (data[field] is string &&
+              data[field].size() <= maxLen &&
+              (data[field] == "" || isValidUrl(data[field])));
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidOptionalEmail(data, field, maxLen) {
+      return !(field in data) ||
+             (data[field] is string &&
+              data[field].size() <= maxLen &&
+              (data[field] == "" || isValidEmail(data[field])));
+    }
+
+    function isValidOptionalTimestampOrString(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] is timestamp ||
+             isValidString(data[field], 0, maxLen);
+    }
+
+    function isValidList(val, maxSize) {
+      return val is list && val.size() <= maxSize;
+    }
+
+    function isValidStringList(val, maxSize, maxItemLen) {
+      return val is list &&
+             val.size() <= maxSize &&
+             (val.size() == 0 || isValidString(val[0], 0, maxItemLen));
+    }
+
+    function isValidLanguage(lang) {
+      return lang is string && lang in ['javascript', 'python', 'cpp'];
+    }
+
+    function isValidOptionalLanguage(data, field) {
+      return !(field in data) || isValidLanguage(data[field]);
+    }
+
+    function isValidIntRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    // Prevents setting uid to another user on create or update
+    function isValidOptionalUid(data, userId) {
+      return !('uid' in data) ||
+             (data.uid is string && data.uid == userId);
+    }
+
+    // Prevents self-escalation of role on create (only 'learner' allowed if provided)
+    function isValidRoleOnCreate(data) {
+      return !('role' in data) || data.role == 'learner';
+    }
+
+    // Prevents changing role once set; if previously absent, only 'learner' may be set
+    function isRoleUnchangedOrLearner(oldData, newData) {
+      return (!('role' in oldData) && (!('role' in newData) || newData.role == 'learner')) ||
+             (('role' in oldData) && ('role' in newData) && newData.role == oldData.role);
+    }
+
+    // Protects an optional field from modification once it exists in resource.data
+    function isOptionalFieldImmutable(oldData, newData, field) {
+      return !(field in oldData) ||
+             ((field in newData) && newData[field] == oldData[field]);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidUserProfile(userId, data) {
+      return hasOnlyAllowedFields(data, [
+               'uid',
+               'displayName',
+               'username',
+               'email',
+               'bio',
+               'country',
+               'preferredLanguage',
+               'avatarUrl',
+               'joinedAt',
+               'updatedAt',
+               'role',
+               'emailVerified'
+             ]) &&
+             hasRequiredFields(data, ['displayName', 'username']) &&
+             isValidOptionalUid(data, userId) &&
+             isValidString(data.displayName, 1, 80) &&
+             isValidString(data.username, 1, 30) &&
+             isValidOptionalEmail(data, 'email', 120) &&
+             isValidOptionalString(data, 'bio', 0, 500) &&
+             isValidOptionalString(data, 'country', 0, 10) &&
+             isValidOptionalLanguage(data, 'preferredLanguage') &&
+             isValidOptionalUrl(data, 'avatarUrl', 500) &&
+             isValidOptionalTimestampOrString(data, 'joinedAt', 64) &&
+             isValidOptionalTimestampOrString(data, 'updatedAt', 64) &&
+             (!('role' in data) || data.role is string && data.role in ['learner', 'pro', 'admin']) &&
+             (!('emailVerified' in data) || data.emailVerified is bool);
+    }
+
+    function isValidProgress(data) {
+      return hasOnlyAllowedFields(data, [
+               'solvedProblemSlugs',
+               'attemptedProblemSlugs',
+               'bookmarkedProblemSlugs',
+               'completedConceptIds',
+               'enrolledPathIds',
+               'completedModuleIds',
+               'unlockedAchievementIds',
+               'submissions',
+               'savedCodeByProblem',
+               'activityLog',
+               'xp',
+               'streak',
+               'maxStreak',
+               'lastActiveDate',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields(data, [
+               'solvedProblemSlugs',
+               'attemptedProblemSlugs',
+               'bookmarkedProblemSlugs',
+               'completedConceptIds',
+               'enrolledPathIds',
+               'completedModuleIds',
+               'unlockedAchievementIds',
+               'submissions',
+               'savedCodeByProblem',
+               'activityLog',
+               'xp',
+               'streak',
+               'maxStreak',
+               'lastActiveDate'
+             ]) &&
+             isValidStringList(data.solvedProblemSlugs, 2000, 120) &&
+             isValidStringList(data.attemptedProblemSlugs, 5000, 120) &&
+             isValidStringList(data.bookmarkedProblemSlugs, 1000, 120) &&
+             isValidStringList(data.completedConceptIds, 500, 120) &&
+             isValidStringList(data.enrolledPathIds, 200, 120) &&
+             isValidStringList(data.completedModuleIds, 1000, 120) &&
+             isValidStringList(data.unlockedAchievementIds, 500, 120) &&
+             isValidList(data.submissions, 500) &&
+             (data.savedCodeByProblem is map && data.savedCodeByProblem.size() <= 500) &&
+             isValidList(data.activityLog, 1000) &&
+             isValidIntRange(data.xp, 0, 10000000) &&
+             isValidIntRange(data.streak, 0, 100000) &&
+             isValidIntRange(data.maxStreak, 0, 100000) &&
+             isValidString(data.lastActiveDate, 0, 64) &&
+             isValidOptionalTimestampOrString(data, 'updatedAt', 64);
+    }
+
+    function isValidSettings(data) {
+      return hasOnlyAllowedFields(data, [
+               'theme',
+               'editorFontSize',
+               'editorTabSize',
+               'wordWrap',
+               'defaultLanguage',
+               'showHintsByDefault',
+               'emailNotifications',
+               'dailyGoalProblems',
+               'soundEffects',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields(data, [
+               'theme',
+               'editorFontSize',
+               'editorTabSize',
+               'wordWrap',
+               'defaultLanguage',
+               'showHintsByDefault',
+               'emailNotifications',
+               'dailyGoalProblems',
+               'soundEffects'
+             ]) &&
+             (data.theme is string && data.theme in ['dark', 'light']) &&
+             isValidIntRange(data.editorFontSize, 10, 28) &&
+             (data.editorTabSize is int && data.editorTabSize in [2, 4]) &&
+             data.wordWrap is bool &&
+             isValidLanguage(data.defaultLanguage) &&
+             data.showHintsByDefault is bool &&
+             data.emailNotifications is bool &&
+             isValidIntRange(data.dailyGoalProblems, 1, 50) &&
+             data.soundEffects is bool &&
+             isValidOptionalTimestampOrString(data, 'updatedAt', 64);
+    }
+
+    function isValidSnippets(data) {
+      return hasOnlyAllowedFields(data, ['items', 'updatedAt']) &&
+             hasRequiredFields(data, ['items']) &&
+             isValidList(data.items, 100) &&
+             isValidOptionalTimestampOrString(data, 'updatedAt', 64);
+    }
+
+    function isValidLeaderboardEntry(userId, data) {
+      return hasOnlyAllowedFields(data, [
+               'uid',
+               'displayName',
+               'username',
+               'avatarUrl',
+               'country',
+               'rating',
+               'xp',
+               'solvedCount',
+               'streak',
+               'badge',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields(data, [
+               'uid',
+               'displayName',
+               'username',
+               'rating',
+               'xp',
+               'solvedCount',
+               'streak'
+             ]) &&
+             (data.uid is string && data.uid == userId) &&
+             isValidString(data.displayName, 1, 80) &&
+             isValidString(data.username, 1, 30) &&
+             isValidOptionalUrl(data, 'avatarUrl', 500) &&
+             isValidOptionalString(data, 'country', 0, 10) &&
+             isValidIntRange(data.rating, 0, 10000) &&
+             isValidIntRange(data.xp, 0, 10000000) &&
+             isValidIntRange(data.solvedCount, 0, 10000) &&
+             isValidIntRange(data.streak, 0, 100000) &&
+             isValidOptionalString(data, 'badge', 0, 40) &&
+             isValidOptionalTimestampOrString(data, 'updatedAt', 64);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Private user profiles (owner-only read/write to protect PII)
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidUserProfile(userId, request.resource.data) &&
+                       isValidRoleOnCreate(request.resource.data);
+      allow update: if isOwner(userId) &&
+                       isValidUserProfile(userId, request.resource.data) &&
+                       isRoleUnchangedOrLearner(resource.data, request.resource.data) &&
+                       isOptionalFieldImmutable(resource.data, request.resource.data, 'uid') &&
+                       isOptionalFieldImmutable(resource.data, request.resource.data, 'joinedAt');
+      allow delete: if isOwner(userId);
+
+      // Strictly owner-only per-user application documents
+      match /app/progress {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidProgress(request.resource.data);
+        allow update: if isOwner(userId) && isValidProgress(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      match /app/settings {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidSettings(request.resource.data);
+        allow update: if isOwner(userId) && isValidSettings(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      match /app/snippets {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidSnippets(request.resource.data);
+        allow update: if isOwner(userId) && isValidSnippets(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // Public-within-app leaderboard (non-PII only; authenticated read, owner-only write)
+    match /leaderboard/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isOwner(userId) &&
+                       isValidLeaderboardEntry(userId, request.resource.data);
+      allow update: if isOwner(userId) &&
+                       isValidLeaderboardEntry(userId, request.resource.data) &&
+                       request.resource.data.uid == resource.data.uid;
+      allow delete: if isOwner(userId);
+    }
+
+    // Default deny for all other collections and documents
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
